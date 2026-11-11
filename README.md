@@ -10,6 +10,10 @@
   <a href="CAD/"><img src="https://img.shields.io/badge/CAD-STL_%26_STEP-7C3AED?style=for-the-badge&labelColor=18181B" alt="3D CAD Files" /></a>
 </p>
 
+<p align="center">
+  <b>English</b> | <a href="README_RO.md">Română</a>
+</p>
+
 # Lynceus MK-I — ESP32-S3 + HLK-LD2450 + ST7789
 
 **Lynceus MK-I** is a portable millimeter-wave radar (24 GHz FMCW) built around an **ESP32-S3**, the **HLK-LD2450** sensor, and an **ST7789 (320×240)** IPS display. It simultaneously detects and tracks up to 3 people in real time—displaying 2D position, distance, velocity, and movement direction on a fluid graphical interface running at ~35 FPS.
@@ -97,7 +101,8 @@ Lynceus/
 │   └── main.cpp           # Initialization, display loop, and Serial Monitor commands
 ├── platformio.ini         # PlatformIO configuration (ESP32-S3, compiler optimizations, libraries)
 ├── LICENSE                # MIT License
-└── README.md              # Project documentation
+├── README.md              # English documentation
+└── README_RO.md           # Romanian documentation (Documentația în limba română)
 ```
 
 ---
