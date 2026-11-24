@@ -19,7 +19,8 @@
 **Lynceus MK-I** is a portable millimeter-wave radar (24 GHz FMCW) built around an **ESP32-S3**, the **HLK-LD2450** sensor, and an **ST7789 (320×240)** IPS display. It simultaneously detects and tracks up to 3 people in real time—displaying 2D position, distance, velocity, and movement direction on a fluid graphical interface running at ~35 FPS.
 
 <p align="center">
-  <img src="docs/img/lynceus_demo.gif" width="70%" alt="Lynceus MK-I Live Demo" />
+  <img src="docs/img/lynceus_demo.gif" width="48%" alt="Lynceus MK-I Live Demo" />
+  <img src="docs/img/lynceus_screen.png" width="48%" alt="Lynceus MK-I Display Screenshot" />
 </p>
 
 <p align="center">
