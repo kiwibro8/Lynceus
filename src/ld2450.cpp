@@ -69,7 +69,17 @@ bool LD2450Radar::begin(HardwareSerial &serial, int rxPin, int txPin, uint32_t b
   Serial.print("Initializare radar modul Multi-Target: ");
   Serial.println(multiOk ? "OK" : "REINCERCAM...");
 
-  // cream task-ul pe Core 0 separat de ecran
+  // cream task-ul de citire radar (pe Core 0 la dual-core, sau cooperativ pe single-core)
+#if CONFIG_FREERTOS_UNICORE
+  BaseType_t res = xTaskCreate(
+    sensorTaskWrapper,
+    "LD2450_Task",
+    4096,
+    this,
+    2,
+    &_taskHandle
+  );
+#else
   BaseType_t res = xTaskCreatePinnedToCore(
     sensorTaskWrapper,
     "LD2450_Core0",
@@ -79,6 +89,7 @@ bool LD2450Radar::begin(HardwareSerial &serial, int rxPin, int txPin, uint32_t b
     &_taskHandle,
     0
   );
+#endif
 
   return (res == pdPASS);
 }
@@ -404,6 +415,8 @@ void LD2450Radar::associateCandidates(RawCandidate* candidates, int8_t* slotMap)
     if (!folosit[c]) {
       for (int trkIdx = 0; trkIdx < MAX_TARGETS; trkIdx++) {
         if (slotMap[trkIdx] == -1 && !_slotTrackers[trkIdx].confirmed) {
+          _slotTrackers[trkIdx].hits = 0;
+          _slotTrackers[trkIdx].hasMoved = false;
           slotMap[trkIdx] = c;
           folosit[c] = true;
           break;
@@ -457,34 +470,49 @@ void LD2450Radar::updateKinematicFilter(SlotTracker &tr, const RawCandidate &can
   float distantaEroare = sqrtf(rx * rx + ry * ry);
   int vitezaDoppler = abs(cand.speed);
 
+  // verificam intai daca e doar miscarea mainii in fata trunchiului (28..95cm mai aproape, con ~25 grade)
+  bool isLimbHopCandidate = false;
+  if (tr.isQuasiStatic || tr.isStationary) {
+    float diffR = tr.torsoAnchorR - rawR;
+    float diffAngle = fabsf(rawAngle - tr.torsoAnchorAngle);
+    isLimbHopCandidate = (diffR >= LIMB_HOP_MIN_DIFF_MM &&
+                          diffR <= LIMB_HOP_MAX_DIFF_MM &&
+                          diffAngle <= LIMB_HOP_MAX_ANGLE_RAD);
+  }
+
   // daca sta nemiscat peste 350ms -> isStationary, peste 500ms -> isQuasiStatic
-  if (vitezaDoppler <= STATIONARY_SPEED_THRESHOLD_CMS) {
-    if (tr.stationaryStartMs == 0) tr.stationaryStartMs = now;
-    if (now - tr.stationaryStartMs >= STATIONARY_LOCK_TIME_MS) {
-      tr.isStationary = true;
-    }
-    if (now - tr.stationaryStartMs >= QUASI_STATIC_HOLD_MS) {
-      tr.isQuasiStatic = true;
-    }
-  } else if (vitezaDoppler >= 25 || distantaEroare > 1000.0f) {
-    // s-a ridicat si merge, dezactivam ancorele ca sa nu avem lag
+  // verificam deblocarea INAINTE de ramura vitezaDoppler <= 8 ca mersul lateral (Doppler ~0) sa deblocheze imediat
+  bool wasStationary = tr.isStationary;
+  bool bigNonLimbMove = (distantaEroare > 350.0f && !isLimbHopCandidate);
+  if (vitezaDoppler >= 25 || bigNonLimbMove) {
+    // s-a ridicat si merge (inclusiv mers lateral cu viteza Doppler mica), dezactivam ancorele ca sa nu avem lag
     tr.isStationary = false;
     tr.isQuasiStatic = false;
     tr.stationaryStartMs = 0;
     tr.limbHopHits = 0;
+  } else if (vitezaDoppler <= STATIONARY_SPEED_THRESHOLD_CMS) {
+    if (tr.stationaryStartMs == 0) tr.stationaryStartMs = now;
+    if (now - tr.stationaryStartMs >= STATIONARY_LOCK_TIME_MS) {
+      tr.isStationary = true;
+      if (!wasStationary) {
+        // fixam ancora exact in pozitia curenta la oprire (nu pe pozitia veche de intrare)
+        tr.torsoAnchorR = tr.estR;
+        tr.torsoAnchorAngle = tr.estAngle;
+        tr.anchorX = tr.estX;
+        tr.anchorY = tr.estY;
+        tr.limbHopHits = 0;
+      }
+    }
+    if (now - tr.stationaryStartMs >= QUASI_STATIC_HOLD_MS) {
+      tr.isQuasiStatic = true;
+    }
   } else if (!tr.isStationary) {
     tr.stationaryStartMs = 0;
   }
 
   // anti centroid hopping: trunchi vs mana cu mouse-ul
   if (tr.isQuasiStatic || tr.isStationary) {
-    float diffR = tr.torsoAnchorR - rawR; // pozitiv daca noul punct e mai aproape de radar
-    float diffAngle = fabsf(rawAngle - tr.torsoAnchorAngle);
-
-    // mana la birou e la 28..95cm in fata trunchiului, pe acelasi con (~25 grade)
-    bool isLimbHop = (diffR >= LIMB_HOP_MIN_DIFF_MM && diffR <= LIMB_HOP_MAX_DIFF_MM && diffAngle <= LIMB_HOP_MAX_ANGLE_RAD);
-
-    if (isLimbHop) {
+    if (isLimbHopCandidate) {
       tr.limbHopHits++;
       // sub 18 cadre ignoram mana si tinem punctul blocat pe trunchi
       if (tr.limbHopHits < LIMB_HOP_SUSTAIN_FRAMES) {
@@ -572,6 +600,12 @@ void LD2450Radar::updateKinematicFilter(SlotTracker &tr, const RawCandidate &can
 
   tr.estX = newX;
   tr.estY = newY;
+  if (!tr.isStationary && !tr.isQuasiStatic) {
+    tr.torsoAnchorR = tr.estR;
+    tr.torsoAnchorAngle = tr.estAngle;
+    tr.anchorX = tr.estX;
+    tr.anchorY = tr.estY;
+  }
   tr.lastUpdateMs = now;
 }
 
@@ -592,6 +626,7 @@ void LD2450Radar::filterTrackers(RawCandidate* candidates, const int8_t* slotMap
         if ((dx * dx + dy * dy) > (GHOST_MAX_JUMP_MM * GHOST_MAX_JUMP_MM)) {
           // daca omul este deja confirmat si sta la birou, NU resetam trackerul! Doar ignoram cadrul aberant
           if (tr.confirmed && (tr.isQuasiStatic || tr.isStationary)) {
+            candidates[candIdx].valid = false;
             continue;
           } else {
             tr.hits = 0;
@@ -619,8 +654,8 @@ void LD2450Radar::filterTrackers(RawCandidate* candidates, const int8_t* slotMap
       updateKinematicFilter(tr, cand, now, accMode);
 
       // logica de confirmare a tintei:
-      // - daca a fost in miscare: o confirmam foarte rapid dupa 3..5 cadre (~150-250ms)
-      // - daca a aparut complet nemiscata (reflexie de mobilier, perdea, monitor): cerem 20 de cadre (~1s)
+      // - daca a fost in miscare: o confirmam rapid dupa 3..5 cadre
+      // - daca sta pe loc: o confirmam dupa 10 cadre (cu decay lent ca sa nu piarda tintele statice pe pauze)
       if (tr.hasMoved && tr.hits >= reqHits) {
         tr.confirmed = true;
       } else if (!tr.hasMoved && tr.hits >= STATIC_GHOST_HITS_MIN) {
@@ -628,8 +663,9 @@ void LD2450Radar::filterTrackers(RawCandidate* candidates, const int8_t* slotMap
       }
     } else {
       if (!tr.confirmed) {
-        tr.hits = 0;
-        tr.hasMoved = false;
+        // decay lent (nu reset instant la 0) ca o tinta statica intermitenta sa poata fi re-achizitionata
+        if (tr.hits > 0) tr.hits--;
+        if (tr.hits == 0) tr.hasMoved = false;
       }
     }
   }
@@ -667,7 +703,12 @@ void LD2450Radar::suppressDuplicates(RawCandidate* candidates, const int8_t* slo
       // Cazul 2: una dintre tinte este trunchiul stabil la birou, iar cealalta tinta a aparut
       // pe birou ca mana aceleiasi persoane (la 28cm..95cm in fata trunchiului pe aceeasi linie)
       if (_slotTrackers[i].isQuasiStatic || _slotTrackers[j].isQuasiStatic) {
-        int torsoIdx = _slotTrackers[i].isQuasiStatic ? i : j;
+        int torsoIdx;
+        if (_slotTrackers[i].isQuasiStatic && _slotTrackers[j].isQuasiStatic) {
+          torsoIdx = (_slotTrackers[i].estR >= _slotTrackers[j].estR) ? i : j;
+        } else {
+          torsoIdx = _slotTrackers[i].isQuasiStatic ? i : j;
+        }
         int otherIdx = (torsoIdx == i) ? j : i;
 
         float diffR = _slotTrackers[torsoIdx].estR - _slotTrackers[otherIdx].estR;
@@ -744,8 +785,8 @@ void LD2450Radar::publishTargetState(const RawCandidate* candidates, const int8_
       // HOLD TIMER: daca semnalul a disparut temporar (omul a stat complet nemiscat cateva fractiuni de secunda),
       // nu stergem tinta instant! O mai tinem pe ecran ca [HLD] ca sa nu clipeasca suparator
       unsigned long timpUrmarire = tr.lastSeenMs - tr.firstSeenMs;
-      unsigned long limitaHold = (timpUrmarire < 600) ? TARGET_HOLD_BRIEF_MS :
-                                 ((gMode == GHOST_FILTER_AGGRESSIVE) ? 800 : TARGET_STALE_REMOVE_MS);
+      unsigned long limitaHold = (!tr.hasMoved && timpUrmarire < 600) ? TARGET_HOLD_BRIEF_MS :
+                                 ((gMode == GHOST_FILTER_AGGRESSIVE) ? 1500 : TARGET_STALE_REMOVE_MS);
       unsigned long varsta = now - tr.lastSeenMs;
 
       if (varsta < limitaHold) {
@@ -827,6 +868,29 @@ AccuracyMode LD2450Radar::getAccuracyMode() {
   return m;
 }
 
+bool LD2450Radar::pauseSensorTask(uint32_t timeoutMs) {
+  if (_taskHandle == NULL || _taskPaused) return true;
+  _pauseRequested = true;
+  uint32_t waitStart = millis();
+  while (!_taskPaused && (millis() - waitStart < timeoutMs)) {
+    delay(2);
+  }
+  if (!_taskPaused) {
+    _pauseRequested = false;
+    return false;
+  }
+  return true;
+}
+
+void LD2450Radar::resumeSensorTask() {
+  if (_taskHandle == NULL) return;
+  _pauseRequested = false;
+  uint32_t waitStart = millis();
+  while (_taskPaused && (millis() - waitStart < 50)) {
+    delay(2);
+  }
+}
+
 // trimitere comanda seriala la senzor
 bool LD2450Radar::sendCommand(uint16_t cmd, const uint8_t* val, uint16_t valLen,
                               uint8_t* respOut, uint8_t respMax,
@@ -834,12 +898,12 @@ bool LD2450Radar::sendCommand(uint16_t cmd, const uint8_t* val, uint16_t valLen,
   if (_serial == NULL) return false;
 
   // cerem task-ului de pe Core 0 sa se puna singur in pauza ca sa nu blocam mutex-ul UART
-  if (_taskHandle != NULL) {
-    _pauseRequested = true;
-    uint32_t waitStart = millis();
-    while (!_taskPaused && (millis() - waitStart < 100)) {
-      delay(2);
+  bool pausedHere = false;
+  if (_taskHandle != NULL && !_taskPaused) {
+    if (!pauseSensorTask(150)) {
+      return false;
     }
+    pausedHere = true;
   }
 
   while (_serial->available()) _serial->read();
@@ -863,33 +927,60 @@ bool LD2450Radar::sendCommand(uint16_t cmd, const uint8_t* val, uint16_t valLen,
   uint8_t buf[64];
   uint8_t idx = 0;
   bool success = false;
+  uint16_t expectedAckCmd = (uint16_t)(cmd | 0x0100);
 
   while (millis() - start < timeoutMs) {
     if (_serial->available()) {
-      buf[idx++] = (uint8_t)_serial->read();
-      if (idx >= 10) {
-        if (buf[0] == 0xFD && buf[1] == 0xFC && buf[2] == 0xFB && buf[3] == 0xFA) {
-          uint16_t pLen = buf[4] | (buf[5] << 8);
-          uint8_t totalExpected = 4 + 2 + pLen + 4;
-          if (idx >= totalExpected && totalExpected <= sizeof(buf)) {
-            if (respOut != NULL && respMax > 0) {
-              uint8_t toCopy = (idx < respMax) ? idx : respMax;
-              memcpy(respOut, buf, toCopy);
-              if (actualLen != NULL) *actualLen = toCopy;
+      uint8_t b = (uint8_t)_serial->read();
+
+      // resincronizam pe antetul ACK 0xFD 0xFC 0xFB 0xFA ca sa ignoram eventuale cadre radar de pe fir
+      if (idx == 0) {
+        if (b == 0xFD) buf[idx++] = b;
+      } else if (idx == 1) {
+        if (b == 0xFC) buf[idx++] = b;
+        else idx = (b == 0xFD) ? 1 : 0;
+      } else if (idx == 2) {
+        if (b == 0xFB) buf[idx++] = b;
+        else idx = (b == 0xFD) ? 1 : 0;
+      } else if (idx == 3) {
+        if (b == 0xFA) buf[idx++] = b;
+        else idx = (b == 0xFD) ? 1 : 0;
+      } else {
+        buf[idx++] = b;
+        if (idx >= 10) {
+          uint16_t pLen = (uint16_t)(buf[4] | (buf[5] << 8));
+          uint16_t totalExpected = (uint16_t)(4 + 2 + pLen + 4);
+          if (pLen < 4 || totalExpected > sizeof(buf)) {
+            idx = 0;
+            continue;
+          }
+          if (idx >= totalExpected) {
+            bool footerOk = (buf[totalExpected - 4] == 0x04 &&
+                             buf[totalExpected - 3] == 0x03 &&
+                             buf[totalExpected - 2] == 0x02 &&
+                             buf[totalExpected - 1] == 0x01);
+            uint16_t ackCmd = (uint16_t)(buf[6] | (buf[7] << 8));
+            if (footerOk && ackCmd == expectedAckCmd) {
+              if (respOut != NULL && respMax > 0) {
+                uint8_t toCopy = (idx < respMax) ? idx : respMax;
+                memcpy(respOut, buf, toCopy);
+                if (actualLen != NULL) *actualLen = toCopy;
+              }
+              success = (buf[8] == 0x00 && buf[9] == 0x00);
+              break;
             }
-            success = (pLen >= 4 && buf[8] == 0x00 && buf[9] == 0x00);
-            break;
+            idx = 0;
           }
         }
+        if (idx >= sizeof(buf)) idx = 0;
       }
-      if (idx >= sizeof(buf) - 1) idx = 0;
     } else {
       delay(2);
     }
   }
 
-  if (_taskHandle != NULL) {
-    _pauseRequested = false;
+  if (pausedHere) {
+    resumeSensorTask();
   }
 
   return success;
@@ -905,6 +996,9 @@ bool LD2450Radar::exitConfig() {
 }
 
 bool LD2450Radar::setMultiTargetMode(bool enable) {
+  bool pausedHere = (_taskHandle != NULL && !_taskPaused);
+  if (pausedHere && !pauseSensorTask(150)) return false;
+
   if (!enterConfig()) {
     delay(50);
     enterConfig();
@@ -916,14 +1010,21 @@ bool LD2450Radar::setMultiTargetMode(bool enable) {
   exitConfig();
   delay(50);
 
-  portENTER_CRITICAL(&_mux);
-  _sharedState.multiTargetActive = enable;
-  portEXIT_CRITICAL(&_mux);
+  if (pausedHere) resumeSensorTask();
+
+  if (ok) {
+    portENTER_CRITICAL(&_mux);
+    _sharedState.multiTargetActive = enable;
+    portEXIT_CRITICAL(&_mux);
+  }
 
   return ok;
 }
 
 bool LD2450Radar::factoryReset() {
+  bool pausedHere = (_taskHandle != NULL && !_taskPaused);
+  if (pausedHere && !pauseSensorTask(150)) return false;
+
   enterConfig();
   delay(60);
   bool ok = sendCommand(0x00A2, NULL, 0, NULL, 0, NULL, 500);
@@ -931,21 +1032,32 @@ bool LD2450Radar::factoryReset() {
   exitConfig();
   delay(50);
 
-  setMultiTargetMode(true);
-  delay(50);
+  // resetarea din fabrica intra in vigoare abia dupa reboot; abia apoi re-activam modul multi-tinta
   reboot();
+  delay(500);
+  setMultiTargetMode(true);
+
+  if (pausedHere) resumeSensorTask();
   return ok;
 }
 
 bool LD2450Radar::reboot() {
+  bool pausedHere = (_taskHandle != NULL && !_taskPaused);
+  if (pausedHere && !pauseSensorTask(150)) return false;
+
   enterConfig();
   delay(50);
   bool ok = sendCommand(0x00A3, NULL, 0, NULL, 0, NULL, 300);
   delay(100);
+
+  if (pausedHere) resumeSensorTask();
   return ok;
 }
 
 String LD2450Radar::queryFirmwareVersion() {
+  bool pausedHere = (_taskHandle != NULL && !_taskPaused);
+  if (pausedHere && !pauseSensorTask(150)) return "";
+
   enterConfig();
   delay(50);
   uint8_t resp[32];
@@ -954,6 +1066,8 @@ String LD2450Radar::queryFirmwareVersion() {
   delay(50);
   exitConfig();
   delay(50);
+
+  if (pausedHere) resumeSensorTask();
 
   if (ok && len >= 18) {
     char buf[32];

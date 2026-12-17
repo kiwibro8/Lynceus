@@ -4,15 +4,17 @@
 #include "ld2450.h"
 #include "display.h"
 #include "proximity_led.h"
+#include "wifi_telemetry.h"
 
 // lynceus mk-i firmware (esp32-s3)
 // Core 0 citeste radarul pe serial la 256k si filtreaza tintele
 // Core 1 deseneaza ecranul la ~35 fps si asculta comenzile din serial
 
 // instantiem obiectele principale ale aplicatiei
-LD2450Radar    radar;   // driverul radarului mmWave HLK-LD2450 (creeaza task-ul pe Core 0)
-DisplayManager display; // motorul grafic pentru ecranul ST7789 (gestioneaza canvas-ul din RAM)
-ProximityLED   proxLed; // indicatorul optic RGB NeoPixel de pe placa (GPIO 48)
+LD2450Radar    radar;         // driverul radarului mmWave HLK-LD2450 (creeaza task-ul pe Core 0)
+DisplayManager display;       // motorul grafic pentru ecranul ST7789 (gestioneaza canvas-ul din RAM)
+ProximityLED   proxLed;       // indicatorul optic RGB NeoPixel de pe placa (GPIO 48)
+WifiTelemetry  wifiTelemetry; // telemetrie optionala 10 Hz prin Wi-Fi UDP
 
 // variabile pentru temporizare neblocanta (inlocuiesc functia clasica delay() ca sa nu blocam procesorul)
 unsigned long lastUiUpdate = 0;
@@ -48,12 +50,10 @@ void printSerialTelemetry(const CODSharedState &state, bool connected) {
   }
 }
 
-// citeste comenzile primite de la utilizator prin consola seriala (tastate in Serial Monitor)
-void handleSerialCommands() {
-  while (Serial.available() > 0) {
-    char cmd = (char)toupper((unsigned char)Serial.read());
+void executeSerialCommand(char rawCmd) {
+  char cmd = (char)toupper((unsigned char)rawCmd);
 
-    switch (cmd) {
+  switch (cmd) {
       // tasta 'A': comuta modul de acuratete (Tactical -> Precision -> Responsive)
       case 'A': {
         AccuracyMode curent = radar.getAccuracyMode();
@@ -170,7 +170,13 @@ void handleSerialCommands() {
 
       default:
         break;
-    }
+  }
+}
+
+// citeste comenzile primite de la utilizator prin consola seriala (tastate in Serial Monitor)
+void handleSerialCommands() {
+  while (Serial.available() > 0) {
+    executeSerialCommand((char)Serial.read());
   }
 }
 
@@ -200,14 +206,19 @@ void setup() {
 
   // Pasul 3: pornim ledul RGB NeoPixel de pe placa (GPIO 48) si facem un test scurt de culori
   proxLed.begin();
+  wifiTelemetry.begin();
 
   Serial.println("Sistemul a pornit cu succes! Tasteaza '?' in consola pentru comenzi.\n");
 }
 
 // bucla principala care ruleaza continuu pe Nucleul 1 (Core 1)
 void loop() {
-  // Pasul 1: verificam daca utilizatorul a tastat comenzi in consola seriala
+  // Pasul 1: verificam daca utilizatorul a tastat comenzi in consola seriala sau prin Wi-Fi UDP
   handleSerialCommands();
+  char wifiCmd = wifiTelemetry.pollCommand();
+  if (wifiCmd != 0) {
+    executeSerialCommand(wifiCmd);
+  }
 
   // Pasul 2: verificam temporizarea cadrelor (~35 FPS, un cadru la fiecare 28ms).
   // daca inca nu a trecut timpul pentru urmatorul cadru, lasam procesorul sa se odihneasca scurt
@@ -228,11 +239,15 @@ void loop() {
   CODSharedState state = radar.getSnapshot();
 
   // verificam daca radarul inca emite date (daca nu a mai trimis nimic de 1.5s, e offline)
-  bool connected = (state.lastHeartbeatMs > 0 && (now - state.lastHeartbeatMs < SENSOR_DEAD_MS));
+  // recitim millis() DUPA getSnapshot() ca sa nu existe underflow daca Core 0 a actualizat intre timp
+  unsigned long checkNow = millis();
+  bool connected = (state.lastHeartbeatMs > 0 &&
+                    (checkNow < state.lastHeartbeatMs || (checkNow - state.lastHeartbeatMs) < SENSOR_DEAD_MS));
 
   // Pasul 4: actualizam culoarea LED-ului RGB si randam cadrul complet pe ecran
   proxLed.update(state, connected);
   display.render(state, connected);
+  wifiTelemetry.update(state, connected, display.isCqbMode());
 
   // Pasul 5: emitem raportul de telemetrie in consola seriala o data pe secunda (1 Hz)
   if (now - lastSerialTelemetry >= SERIAL_TELEMETRY_MS) {

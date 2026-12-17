@@ -18,6 +18,7 @@ ProximityLED::ProximityLED() {
 
 // test la pornire: aprindem scurt rosu, verde, albastru sa stim ca merge
 void ProximityLED::begin() {
+#if NEOPIXEL_PIN >= 0
   Serial.println("Testare indicator LED RGB WS2812...");
 
   setRgb(255, 0, 0); // rosu
@@ -30,6 +31,7 @@ void ProximityLED::begin() {
   delay(100);
 
   Serial.println("LED RGB testat si functional!");
+#endif
 }
 
 // trimite comanda catre ledul ws2812 prin functia nativa din esp-idf
@@ -38,6 +40,7 @@ void ProximityLED::setRgb(int r, int g, int b) {
   _currentG = g;
   _currentB = b;
 
+#if NEOPIXEL_PIN >= 0
   // reducem luminozitatea la 25% (NEOPIXEL_BRIGHTNESS = 64) ca sa nu ne orbeasca
   // si sa nu consume bateria degeaba
   uint8_t scaledR = (uint8_t)((r * NEOPIXEL_BRIGHTNESS) / 255);
@@ -53,6 +56,7 @@ void ProximityLED::setRgb(int r, int g, int b) {
   _lastB = scaledB;
 
   neopixelWrite(NEOPIXEL_PIN, scaledR, scaledG, scaledB);
+#endif
 }
 
 // transforma distanta in mm intr-o tranzitie lina de culori

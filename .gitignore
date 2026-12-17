@@ -8,6 +8,9 @@
 .vscode/.browse.c_cpp.db*
 .vscode/ipch/
 
+# Wi-Fi credentials (never commit)
+include/wifi_secrets.h
+
 # OS generated files
 Thumbs.db
 Desktop.ini

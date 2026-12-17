@@ -3,13 +3,103 @@
 
 // configurari hardware si parametri pentru radar
 
-// pini ecran st7789 (spi pe esp32-s3)
-#define TFT_MOSI 11 // date spi (sda / mosi)
-#define TFT_SCLK 12 // ceas spi (scl / sck la 40mhz)
-#define TFT_CS   10 // chip select
-#define TFT_DC   9  // data / command
-#define TFT_RST  8  // reset hardware ecran
-#define TFT_BLK  -1 // backlight legat direct la 3.3v
+// pini ecran st7789, radar ld2450 si led rgb in functie de placa / cipul esp32 folosit
+#if defined(ARDUINO_XIAO_ESP32S3)
+  // seeed xiao esp32-s3 (format ultra-compact, 8mb psram)
+  #define TFT_MOSI 9
+  #define TFT_SCLK 7
+  #define TFT_CS   4
+  #define TFT_DC   3
+  #define TFT_RST  2
+  #define TFT_BLK  -1
+
+  #define RADAR_RX_PIN 44
+  #define RADAR_TX_PIN 43
+
+  #define NEOPIXEL_PIN -1
+#elif defined(ARDUINO_XIAO_ESP32C3)
+  // seeed xiao esp32-c3 (single-core risc-v, ultra-compact)
+  #define TFT_MOSI 10
+  #define TFT_SCLK 8
+  #define TFT_CS   5
+  #define TFT_DC   4
+  #define TFT_RST  3
+  #define TFT_BLK  -1
+
+  #define RADAR_RX_PIN 20
+  #define RADAR_TX_PIN 21
+
+  #define NEOPIXEL_PIN -1
+#elif defined(CONFIG_IDF_TARGET_ESP32S3)
+  // esp32-s3 (configuratia originala lynceus mk-i)
+  #define TFT_MOSI 11 // date spi (sda / mosi)
+  #define TFT_SCLK 12 // ceas spi (scl / sck la 40mhz)
+  #define TFT_CS   10 // chip select
+  #define TFT_DC   9  // data / command
+  #define TFT_RST  8  // reset hardware ecran
+  #define TFT_BLK  -1 // backlight legat direct la 3.3v
+
+  #define RADAR_RX_PIN 4 // pin rx esp32 (legat la tx radar)
+  #define RADAR_TX_PIN 5 // pin tx esp32 (legat la rx radar)
+
+  #if defined(RGB_BUILTIN)
+    #define NEOPIXEL_PIN RGB_BUILTIN
+  #else
+    #define NEOPIXEL_PIN 48
+  #endif
+#elif defined(CONFIG_IDF_TARGET_ESP32S2)
+  // esp32-s2 (single-core xtensa)
+  #define TFT_MOSI 11
+  #define TFT_SCLK 12
+  #define TFT_CS   10
+  #define TFT_DC   9
+  #define TFT_RST  8
+  #define TFT_BLK  -1
+
+  #define RADAR_RX_PIN 18
+  #define RADAR_TX_PIN 17
+
+  #define NEOPIXEL_PIN -1
+#elif defined(CONFIG_IDF_TARGET_ESP32C3)
+  // esp32-c3 (single-core, fara led rgb pe placa)
+  #define TFT_MOSI 6
+  #define TFT_SCLK 4
+  #define TFT_CS   7
+  #define TFT_DC   2
+  #define TFT_RST  3
+  #define TFT_BLK  -1
+
+  #define RADAR_RX_PIN 20
+  #define RADAR_TX_PIN 21
+
+  #define NEOPIXEL_PIN -1
+#elif defined(CONFIG_IDF_TARGET_ESP32C6)
+  // esp32-c6 (single-core risc-v, wi-fi 6)
+  #define TFT_MOSI 19
+  #define TFT_SCLK 21
+  #define TFT_CS   18
+  #define TFT_DC   22
+  #define TFT_RST  23
+  #define TFT_BLK  -1
+
+  #define RADAR_RX_PIN 4
+  #define RADAR_TX_PIN 5
+
+  #define NEOPIXEL_PIN -1
+#else
+  // esp32 clasic (wroom / wrover / devkit v1, vspi standard)
+  #define TFT_MOSI 23
+  #define TFT_SCLK 18
+  #define TFT_CS   5
+  #define TFT_DC   16
+  #define TFT_RST  17
+  #define TFT_BLK  -1
+
+  #define RADAR_RX_PIN 25
+  #define RADAR_TX_PIN 26
+
+  #define NEOPIXEL_PIN -1
+#endif
 
 // rezolutie si orientare ecran
 #define SCREEN_WIDTH    320
@@ -31,13 +121,13 @@
 
 #define MAX_TARGETS 3 // radarul stie sa urmareasca maxim 3 tinte o data
 
-// persistenta tintelor pe ecran (milisecunde) - adaptata pentru ciclul respirator (3-4 secunde)
-#define TARGET_STALE_BRIGHT_MS 500  // punct aprins in primele 500ms
-#define TARGET_STALE_ORANGE_MS 1600 // devine mai pal daca radarul pierde semnalul pe zero-crossing
-#define TARGET_STALE_REMOVE_MS 3800 // coasting extins: retinem pozitia 3.8 secunde peste pauzele respiratorii
+// persistenta tintelor pe ecran (milisecunde) - adaptata pentru tinte statice / pauze respiratorii
+#define TARGET_STALE_BRIGHT_MS 800  // punct aprins in primele 800ms
+#define TARGET_STALE_ORANGE_MS 2500 // devine mai pal daca radarul pierde semnalul pe zero-crossing
+#define TARGET_STALE_REMOVE_MS 6500 // coasting extins: retinem pozitia 6.5 secunde cand omul sta nemiscat
 #define TARGET_HOLD_BRIEF_MS   800  // retinere pentru tinte statice noi
 #define SENSOR_DEAD_MS         1500 // intram in modul offline daca nu mai primim date 1.5s
-#define RADAR_MIN_DIST_MM      350  // ignoram sub 35cm (carcasa sau degetele noastre)
+#define RADAR_MIN_DIST_MM      600  // ignoram sub 60cm (carcasa, mainile si lobul posterior al utilizatorului)
 
 // unghi de vizualizare (fov)
 // folosim tangenta unghiului (|x| <= y * tan) pentru ca e mult mai rapida decat atan2
@@ -48,7 +138,7 @@
 
 // praguri ca sa scapam de reflexii false si fantome
 #define HUMAN_MIN_MOVE_SPEED_CMS 8    // un om care merge are minim 8 cm/s
-#define STATIC_GHOST_HITS_MIN    20   // daca nu se misca, cerem 20 cadre la rand ca sa fim siguri
+#define STATIC_GHOST_HITS_MIN    10   // 10 cadre pentru confirmarea unei tinte statice (cu decay lent la cadre lipsa)
 #define GHOST_CONFIRM_HITS_BALANCED   3    // omul in miscare trebuie vazut in 3 cadre consecutive
 #define GHOST_CONFIRM_HITS_AGGRESSIVE 5    // 5 cadre in modul agresiv
 #define GHOST_MAX_JUMP_MM             1200 // salt maxim admis intr-un cadru (1.2m la 50ms)
@@ -82,17 +172,10 @@
 #define ARROW_LEN_MIN       6   // lungime minima sageata
 #define ARROW_LEN_MAX       22  // lungime maxima sageata
 
-// conexiune serial uart cu radarul ld2450
-#define RADAR_RX_PIN 4      // pin rx esp32 (legat la tx radar)
-#define RADAR_TX_PIN 5      // pin tx esp32 (legat la rx radar)
+// viteza conexiune serial uart cu radarul ld2450
 #define RADAR_BAUD   256000 // baudrate radar
 
-// led rgb ws2812 de pe placa
-#if defined(RGB_BUILTIN)
-#define NEOPIXEL_PIN RGB_BUILTIN
-#else
-#define NEOPIXEL_PIN 48
-#endif
+// luminozitate led rgb ws2812 (daca exista pe placa)
 #define NEOPIXEL_BRIGHTNESS 64 // 25% luminozitate ca sa nu ne raneasca ochii
 
 // timpi de executie
